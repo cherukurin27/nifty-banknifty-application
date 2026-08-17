@@ -504,15 +504,39 @@ with tab_live:
                             ot["sl"] = round(min(ot["sl"], st_val), 2)
 
                     # 5. Apply hard SL cap — BankNifty: min(ATR×mult, 150); Nifty: fixed pts
-                    if atr_cap_mult is not None:
-                        atr_c = round(atr_val * atr_cap_mult, 2) if atr_val else round(ot["entry_atr"] * atr_cap_mult, 2)
-                        live_cap = min(atr_c, fixed_cap) if fixed_cap is not None else atr_c
+                    active_mult = atr_cap_mult
+                    if sym == "BANKNIFTY":
+                        if direction == SIGNAL_BUY:
+                            active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_BUY", 2.0)
+                        else:
+                            active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_SELL", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+
+                    active_fixed_cap = fixed_cap
+                    if sym == "NIFTY":
+                        if direction == SIGNAL_BUY:
+                            active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_BUY", fixed_cap)
+                        else:
+                            active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_SELL", fixed_cap)
+
+                    if active_mult is not None:
+                        atr_c = round(atr_val * active_mult, 2) if atr_val else round(ot["entry_atr"] * active_mult, 2)
+                        live_cap = min(atr_c, active_fixed_cap) if active_fixed_cap is not None else atr_c
                     else:
-                        live_cap = fixed_cap
+                        live_cap = active_fixed_cap
                     if direction == SIGNAL_BUY:
                         ot["sl"] = round(max(ot["sl"], entry - live_cap), 2)
                     else:
                         ot["sl"] = round(min(ot["sl"], entry + live_cap), 2)
+
+                    # ── 5b. Optional Breakeven Trail (Dormant by default) ──
+                    # Moves SL to entry price once the trade goes 1.2× ATR in favor.
+                    be_trigger = getattr(config, "BREAKEVEN_ATR_TRIGGER", None)
+                    if be_trigger is not None:
+                        atr_entry = ot["entry_atr"]
+                        if direction == SIGNAL_BUY and high >= round(entry + atr_entry * be_trigger, 2):
+                            ot["sl"] = round(max(ot["sl"], entry), 2)
+                        elif direction == SIGNAL_SELL and low <= round(entry - atr_entry * be_trigger, 2):
+                            ot["sl"] = round(min(ot["sl"], entry), 2)
 
                     st.session_state.open_trades[sym] = ot
 
@@ -526,11 +550,25 @@ with tab_live:
                 direction    = sig["signal"]
                 entry_price  = sig["entry"]
                 sl_initial   = sig["sl"]
-                if atr_cap_mult is not None and atr_val:
-                    atr_cap = round(atr_val * atr_cap_mult, 2)
-                    cap = min(atr_cap, fixed_cap) if fixed_cap is not None else atr_cap
+                active_mult = atr_cap_mult
+                if sym == "BANKNIFTY":
+                    if direction == SIGNAL_BUY:
+                        active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_BUY", 2.0)
+                    else:
+                        active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_SELL", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+
+                active_fixed_cap = fixed_cap
+                if sym == "NIFTY":
+                    if direction == SIGNAL_BUY:
+                        active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_BUY", fixed_cap)
+                    else:
+                        active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_SELL", fixed_cap)
+
+                if active_mult is not None and atr_val:
+                    atr_cap = round(atr_val * active_mult, 2)
+                    cap = min(atr_cap, active_fixed_cap) if active_fixed_cap is not None else atr_cap
                 else:
-                    cap = fixed_cap or 9999
+                    cap = active_fixed_cap or 9999
                 if direction == SIGNAL_BUY:
                     sl_cap = round(entry_price - cap, 2)
                     sl     = max(sl_initial, sl_cap) if sl_initial else sl_cap

@@ -96,7 +96,10 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
     df_full = df_full.copy()
     df_full["datetime"] = pd.to_datetime(df_full["datetime"])
     df_full = df_full.sort_values("datetime").reset_index(drop=True)
-    df_ind  = add_indicators(df_full.copy())
+    if "st_value" in df_full.columns and "rsi" in df_full.columns:
+        df_ind = df_full
+    else:
+        df_ind = add_indicators(df_full.copy())
     df_ind["symbol"] = symbol   # so eval_entry_signal can apply symbol-specific overrides
 
     # ── Pre-compute weekly trend filter for this symbol (once, outside loop) ──
@@ -227,11 +230,26 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
                 sl_hits_today += 1       # increment daily SL hits count
                 # ── circuit breaker update ────────────────────────────────────
                 if cb_limit > 0:
-                    if atr_cap_mult is not None and atr_val:
-                        atr_c = round(atr_val * atr_cap_mult, 2)
-                        cap_now = (min(atr_c, fixed_cap) if fixed_cap is not None else atr_c)
+                    # direction-aware multiplier for BANKNIFTY
+                    active_mult = atr_cap_mult
+                    if symbol == "BANKNIFTY":
+                        if direction == SIGNAL_BUY:
+                            active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_BUY", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+                        else:
+                            active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_SELL", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+
+                    active_fixed_cap = fixed_cap
+                    if symbol == "NIFTY":
+                        if direction == SIGNAL_BUY:
+                            active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_BUY", fixed_cap)
+                        else:
+                            active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_SELL", fixed_cap)
+
+                    if active_mult is not None and atr_val:
+                        atr_c = round(atr_val * active_mult, 2)
+                        cap_now = (min(atr_c, active_fixed_cap) if active_fixed_cap is not None else atr_c)
                     else:
-                        cap_now = fixed_cap or 9999
+                        cap_now = active_fixed_cap or 9999
                     loss = abs(closed_pts)
                     if closed_pts < 0 and loss >= cb_threshold_pct * cap_now:
                         day_consec_full_sl += 1
@@ -256,17 +274,41 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
                     open_trade["sl"] = min(open_trade["sl"], st_trail)
 
             # ── 4. Hard SL cap backstop ───────────────────────────────────────
-            if atr_cap_mult is not None:
-                atr_c = round(atr_val * atr_cap_mult, 2) if atr_val else round(open_trade["entry_atr"] * atr_cap_mult, 2)
-                live_cap = min(atr_c, fixed_cap) if fixed_cap is not None else atr_c
+            active_mult = atr_cap_mult
+            if symbol == "BANKNIFTY":
+                if direction == SIGNAL_BUY:
+                    active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_BUY", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+                else:
+                    active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_SELL", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+
+            active_fixed_cap = fixed_cap
+            if symbol == "NIFTY":
+                if direction == SIGNAL_BUY:
+                    active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_BUY", fixed_cap)
+                else:
+                    active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_SELL", fixed_cap)
+
+            if active_mult is not None:
+                atr_c = round(atr_val * active_mult, 2) if atr_val else round(open_trade["entry_atr"] * active_mult, 2)
+                live_cap = min(atr_c, active_fixed_cap) if active_fixed_cap is not None else atr_c
             else:
-                live_cap = fixed_cap
+                live_cap = active_fixed_cap
             if direction == SIGNAL_BUY:
                 hard_sl = round(entry - live_cap, 2)
                 open_trade["sl"] = max(open_trade["sl"], hard_sl)
             else:
                 hard_sl = round(entry + live_cap, 2)
                 open_trade["sl"] = min(open_trade["sl"], hard_sl)
+
+            # ── 4b. Optional Breakeven Trail (Dormant by default) ──
+            # Moves SL to entry price once the trade goes 1.2× ATR in favor.
+            be_trigger = getattr(config, "BREAKEVEN_ATR_TRIGGER", None)
+            if be_trigger is not None:
+                atr_entry = open_trade["entry_atr"]
+                if direction == SIGNAL_BUY and high >= round(entry + atr_entry * be_trigger, 2):
+                    open_trade["sl"] = max(open_trade["sl"], entry)
+                elif direction == SIGNAL_SELL and low <= round(entry - atr_entry * be_trigger, 2):
+                    open_trade["sl"] = min(open_trade["sl"], entry)
 
             # ── 5. EOD force exit (± realistic slippage) ─────────────────────
             if cdt_n >= force_exit_dt(cdate):
@@ -282,11 +324,25 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
                 closed_pts = _close(trades, open_trade, cdt, close, "Reverse Signal")
                 # ── circuit breaker update after reverse-signal close ─────────
                 if cb_limit > 0:
-                    if atr_cap_mult is not None and atr_val:
-                        atr_c = round(atr_val * atr_cap_mult, 2)
-                        cap_now = (min(atr_c, fixed_cap) if fixed_cap is not None else atr_c)
+                    active_mult = atr_cap_mult
+                    if symbol == "BANKNIFTY":
+                        if direction == SIGNAL_BUY:
+                            active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_BUY", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+                        else:
+                            active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_SELL", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+
+                    active_fixed_cap = fixed_cap
+                    if symbol == "NIFTY":
+                        if direction == SIGNAL_BUY:
+                            active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_BUY", fixed_cap)
+                        else:
+                            active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_SELL", fixed_cap)
+
+                    if active_mult is not None and atr_val:
+                        atr_c = round(atr_val * active_mult, 2)
+                        cap_now = (min(atr_c, active_fixed_cap) if active_fixed_cap is not None else atr_c)
                     else:
-                        cap_now = fixed_cap or 9999
+                        cap_now = active_fixed_cap or 9999
                     if closed_pts < 0 and abs(closed_pts) >= cb_threshold_pct * cap_now:
                         day_consec_full_sl += 1
                         if day_consec_full_sl >= cb_limit:
@@ -346,12 +402,26 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
 
 def _open(symbol, cdate, cdt, close, direction, st_val, atr_val,
           rsi_val, adx_val, vwap_val, fixed_cap, atr_cap_mult) -> dict:
-    if atr_cap_mult is not None and atr_val:
-        atr_cap = round(atr_val * atr_cap_mult, 2)
+    active_fixed_cap = fixed_cap
+    if symbol == "NIFTY":
+        if direction == SIGNAL_BUY:
+            active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_BUY", fixed_cap)
+        else:
+            active_fixed_cap = getattr(config, "SL_CAP_PTS_NIFTY_SELL", fixed_cap)
+
+    active_mult = atr_cap_mult
+    if symbol == "BANKNIFTY":
+        if direction == SIGNAL_BUY:
+            active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_BUY", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+        else:
+            active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_SELL", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+
+    if active_mult is not None and atr_val:
+        atr_cap = round(atr_val * active_mult, 2)
         # If a fixed ceiling also exists (e.g. BankNifty 150 pts), take the tighter of the two
-        cap = min(atr_cap, fixed_cap) if fixed_cap is not None else atr_cap
+        cap = min(atr_cap, active_fixed_cap) if active_fixed_cap is not None else atr_cap
     else:
-        cap = fixed_cap or 9999
+        cap = active_fixed_cap or 9999
     if direction == SIGNAL_BUY:
         sl_cap = round(close - cap, 2)
         # st_val is the Supertrend lower band on a GREEN candle — should be below entry.

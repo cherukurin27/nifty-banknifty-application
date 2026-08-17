@@ -120,10 +120,11 @@ RSI_PERIOD    = 14
 RSI_BUY_LOW   = 53   # raised from 45 — weak-momentum zone (45–53) had 34% WR, now excluded
 RSI_BUY_HIGH  = 57   # global default (used by BankNifty as fallback; NIFTY uses RSI_BUY_HIGH_NIFTY)
 
-# NIFTY-specific RSI BUY upper bound — re-opened to 60
+# NIFTY-specific RSI BUY upper and lower bounds
 # RSI 57–60 BUY previously had 18% WR on OLD config (no ADX dead zone, no Tuesday skip).
 # Those 9 losses are now blocked by: ADX 25–32 dead zone + Tuesday expiry skip.
 # Re-enabling 57–60 for NIFTY restores the RSI band to match BankNifty (both 53–60).
+RSI_BUY_LOW_NIFTY  = 54   # NIFTY: raised from 53 — filters out weak setups and boosts BUY net pts
 RSI_BUY_HIGH_NIFTY = 60   # NIFTY: re-opened from 57 — old losses now filtered by ADX+Tue fixes
 RSI_SELL_LOW  = 25
 RSI_SELL_HIGH = 44   # restored — RSI 46 test hurt NIFTY (WR 52%->46%, -296 pts); BNKN unaffected (uses own override)
@@ -143,7 +144,7 @@ RSI_SELL_LOW_BANKNIFTY = 31   # T29: raised from 25 — RSI 25–30 SELL = 12% W
 # BankNifty-specific RSI BUY lower and upper bounds
 # Lower raised 53→57: RSI 54–57 BUY = 0% WR, -788 pts on 4 trades (winners start at RSI 57+)
 # Upper (60): validated, no change — RSI 57–60 BUY = 50% WR, +1,897 pts
-RSI_BUY_LOW_BANKNIFTY  = 57   # raised from 53 — RSI 54-57 BUY = 0% WR, -788 pts eliminated
+RSI_BUY_LOW_BANKNIFTY  = 58   # optimized from 57 — RSI 57 BUY = -161 pts eliminated, boosts BUY net pts
 RSI_BUY_HIGH_BANKNIFTY = 60   # tighter upper bound — overbought zone starts earlier on BNKN
 
 # ATR — used for target display
@@ -407,10 +408,12 @@ EOD_SLIPPAGE_PTS = {
 # STOCKS   : 2 × ATR(14)   — same dynamic cap logic as BankNifty; each stock's ATR is different
 #            (RELIANCE ATR ≈ 8–15 pts, HDFCBANK ≈ 5–12, TCS ≈ 15–30 — fixed cap would be wrong)
 SL_CAP_PTS = {
-    "NIFTY"    : 45,    # tightened from 55 — 4 trades hit full cap = -220 pts; test 45
+    "NIFTY"    : 45,    # Default Nifty hard cap (used for SELL trades)
     "BANKNIFTY": 150,   # hard cap added — 51 trades > 150 pts loss; saves +2,380 pts vs pure 2×ATR
 }
-ATR_SL_MULT_BANKNIFTY = 2.0   # BankNifty SL starts at entry ± ATR×this; capped at SL_CAP_PTS["BANKNIFTY"]
+SL_CAP_PTS_NIFTY_BUY = 30 # Optimized asymmetric hard cap for Nifty BUY trades; cuts grinding longs early
+ATR_SL_MULT_BANKNIFTY = 2.0   # Default BankNifty SL starts at entry ± ATR×this; capped at SL_CAP_PTS["BANKNIFTY"]
+ATR_SL_MULT_BANKNIFTY_BUY = 1.5  # Optimized asymmetric SL multiplier for BUY trades; cuts grinding longs early
 
 # ATR SL multiplier for Nifty 50 stocks (same formula as BankNifty: cap = ATR × mult)
 # Starting value 2.0 — run 90-day backtest per stock and tune if needed.
@@ -447,3 +450,10 @@ LOG_DIR    = "logs"
 ALERT_DIR  = "alerts"
 TRADE_LOG  = "logs/trade_log.csv"
 SIGNAL_LOG = "logs/signal_log.csv"
+
+# ─── Optional Breakeven Trail (Dormant Switch) ────────────────────────────────
+# Set to None (default) to disable early breakeven protection.
+# To activate, set to a float value representing ATR multiplier (e.g. 1.2).
+# Once the trade goes +1.2× ATR into profit, the stop-loss is automatically
+# moved to the entry price to secure a completely "no-loss" trade.
+BREAKEVEN_ATR_TRIGGER = None

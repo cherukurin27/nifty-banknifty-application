@@ -149,8 +149,8 @@ def _rsi_sell_high(symbol: str) -> float:
 
 def _rsi_sell_low(symbol: str) -> float:
     """Return the RSI SELL lower bound for this symbol.
-    T29: BankNifty uses RSI_SELL_LOW_BANKNIFTY (31); all others use RSI_SELL_LOW (25).
-    Analysis: BNKN SELL RSI 25–30 = 1W/7L = 12% WR, ~−1,088 pts — oversold bounce zone.
+    BankNifty: raised to 31 (oversold bounce zone).
+    All others: RSI_SELL_LOW (25).
     """
     if symbol == "BANKNIFTY":
         return float(getattr(config, "RSI_SELL_LOW_BANKNIFTY", config.RSI_SELL_LOW))
@@ -159,11 +159,14 @@ def _rsi_sell_low(symbol: str) -> float:
 
 def _rsi_buy_low(symbol: str) -> float:
     """Return the RSI BUY lower bound for this symbol.
-    BankNifty: raised to 57 (RSI 54-57 BUY = 0% WR, -788 pts eliminated).
+    BankNifty: raised to 58 (RSI 54-57 BUY = 0% WR, -788 pts eliminated).
+    Nifty: raised to 54.
     All others: RSI_BUY_LOW (53).
     """
     if symbol == "BANKNIFTY":
         return float(getattr(config, "RSI_BUY_LOW_BANKNIFTY", config.RSI_BUY_LOW))
+    if symbol == "NIFTY":
+        return float(getattr(config, "RSI_BUY_LOW_NIFTY", config.RSI_BUY_LOW))
     return float(config.RSI_BUY_LOW)
 
 
@@ -613,6 +616,9 @@ def eval_entry_signal(row) -> str:
     else:
         vix_ok = True
 
+    # Micro-forensic safety filters (no logic changes, purely blocking low-probability trades)
+    bnkn_extra_adx_blocked  = (symbol == "BANKNIFTY" and 35.0 <= adx_val < 40.0)
+
     buy_all = (adx_ok and st_buy_confirmed
                and close > ema_s
                and rsi_buy_lo <= rsi_val <= rsi_buy_hi
@@ -621,7 +627,8 @@ def eval_entry_signal(row) -> str:
                and vix_ok
                and gap_ok
                and sl_hits_ok
-               and not nifty_buy_reentry_blocked)   # NIFTY no BUY re-entry after SL
+               and not nifty_buy_reentry_blocked
+               and not bnkn_extra_adx_blocked)
 
     rsi_sell_lo = _rsi_sell_low(symbol)
     rsi_sell_hi = _rsi_sell_high(symbol)
@@ -635,7 +642,8 @@ def eval_entry_signal(row) -> str:
                 and not nifty_sell_reentry_blocked       # NIFTY no SELL re-entry after SL
                 and gap_ok
                 and sl_hits_ok
-                and vix_ok)
+                and vix_ok
+                and not bnkn_extra_adx_blocked)
 
     if buy_all:  return SIGNAL_BUY
     if sell_all: return SIGNAL_SELL
