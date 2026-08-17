@@ -664,14 +664,14 @@ class TestRunBacktest:
 class TestExpirySkipHelper:
     """Tests for _is_expiry_skip in both signal_engine and backtester."""
 
-    def test_nifty_thursday_skipped(self):
-        # 2026-01-01 is Thursday (weekday=3)
-        ts = pd.Timestamp("2026-01-01 10:00:00")
+    def test_nifty_tuesday_skipped(self):
+        # 2026-01-06 is Tuesday (weekday=1, weekly expiry)
+        ts = pd.Timestamp("2026-01-06 10:00:00")
         assert _is_expiry_skip("NIFTY", ts) is True
 
-    def test_nifty_non_thursday_not_skipped(self):
-        # 2026-01-02 is Friday
-        ts = pd.Timestamp("2026-01-02 10:00:00")
+    def test_nifty_non_tuesday_not_skipped(self):
+        # 2026-01-07 is Wednesday (weekday=2)
+        ts = pd.Timestamp("2026-01-07 10:00:00")
         assert _is_expiry_skip("NIFTY", ts) is False
 
     def test_banknifty_never_skipped(self):
@@ -698,10 +698,10 @@ class TestExpirySkipHelper:
 
     def test_expiry_skip_with_date_object(self):
         """backtester uses date objects directly — must still work."""
-        thursday = datetime.date(2026, 1, 1)   # Thursday
-        assert _bt_is_expiry_skip("NIFTY", thursday) is True
-        friday = datetime.date(2026, 1, 2)
-        assert _bt_is_expiry_skip("NIFTY", friday) is False
+        tuesday = datetime.date(2026, 1, 6)   # Tuesday
+        assert _bt_is_expiry_skip("NIFTY", tuesday) is True
+        wednesday = datetime.date(2026, 1, 7) # Wednesday
+        assert _bt_is_expiry_skip("NIFTY", wednesday) is False
 
     def test_no_trades_on_expiry_day(self):
         """

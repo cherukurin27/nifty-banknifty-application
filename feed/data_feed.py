@@ -122,6 +122,15 @@ def fetch_candles(api, token: str, exchange: str, interval: str = "FIVE_MINUTE",
     end_dt   = now.date()
     start_dt = end_dt - datetime.timedelta(days=days_back)
 
+    if interval == "ONE_DAY":
+        df = _fetch_chunk(api, token, exchange, interval, start_dt, end_dt)
+        if df.empty:
+            return pd.DataFrame()
+        df = df.drop_duplicates(subset="datetime").sort_values("datetime").reset_index(drop=True)
+        logger.info("fetch_candles: %d total candles over %d days for token %s",
+                    len(df), days_back, token)
+        return df
+
     chunks = []
     chunk_end = end_dt
 

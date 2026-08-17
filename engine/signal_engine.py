@@ -12,6 +12,7 @@ Rules:
 
 Session filter : SESSION_START – SESSION_END IST  (no new entries after NO_NEW_ENTRY_AFTER)
 Expiry filter  : SKIP_EXPIRY_DAY — no new entries on the symbol's weekly expiry weekday
+                 NIFTY = Tuesday (weekday 1); BankNifty = None (not skipped)
 """
 
 from __future__ import annotations
@@ -106,10 +107,31 @@ def _nifty_buy_skip_slot(symbol: str, direction: str, t: datetime.time) -> bool:
     return datetime.time(h1, m1) <= t < datetime.time(h2, m2)
 
 
+def _nifty_sell_skip_slot(symbol: str, direction: str, t: datetime.time) -> bool:
+    """
+    Returns True if this is a NIFTY SELL entry in the mid-morning dead zone (11:00–11:30).
+    180d forensic: 11:00–11:30 entry slot = 7 trades, 14.3% WR (1W/6L), −261.2 pts NET LOSS.
+    Only blocks NIFTY SELL; NIFTY BUY and all other symbols are unaffected.
+    Reads config.NIFTY_SELL_SKIP_START / NIFTY_SELL_SKIP_END.
+    """
+    if symbol != "NIFTY" or direction != "SELL":
+        return False
+    start_str = getattr(config, "NIFTY_SELL_SKIP_START", None)
+    end_str   = getattr(config, "NIFTY_SELL_SKIP_END",   None)
+    if start_str is None or end_str is None:
+        return False
+    h1, m1 = map(int, start_str.split(":"))
+    h2, m2 = map(int, end_str.split(":"))
+    return datetime.time(h1, m1) <= t < datetime.time(h2, m2)
+
+
 def _rsi_buy_high(symbol: str) -> float:
     """Return the RSI BUY upper bound for this symbol.
-    BankNifty uses RSI_BUY_HIGH_BANKNIFTY (60); NIFTY uses RSI_BUY_HIGH (57).
+    NIFTY uses RSI_BUY_HIGH_NIFTY (60); BankNifty uses RSI_BUY_HIGH_BANKNIFTY (60).
+    Global RSI_BUY_HIGH (57) is the fallback for other symbols.
     """
+    if symbol == "NIFTY":
+        return float(getattr(config, "RSI_BUY_HIGH_NIFTY", config.RSI_BUY_HIGH))
     if symbol == "BANKNIFTY":
         return float(getattr(config, "RSI_BUY_HIGH_BANKNIFTY", config.RSI_BUY_HIGH))
     return float(config.RSI_BUY_HIGH)
@@ -123,6 +145,16 @@ def _rsi_sell_high(symbol: str) -> float:
     if symbol == "BANKNIFTY":
         return float(getattr(config, "RSI_SELL_HIGH_BANKNIFTY", config.RSI_SELL_HIGH))
     return float(config.RSI_SELL_HIGH)
+
+
+def _rsi_sell_low(symbol: str) -> float:
+    """Return the RSI SELL lower bound for this symbol.
+    T29: BankNifty uses RSI_SELL_LOW_BANKNIFTY (31); all others use RSI_SELL_LOW (25).
+    Analysis: BNKN SELL RSI 25–30 = 1W/7L = 12% WR, ~−1,088 pts — oversold bounce zone.
+    """
+    if symbol == "BANKNIFTY":
+        return float(getattr(config, "RSI_SELL_LOW_BANKNIFTY", config.RSI_SELL_LOW))
+    return float(config.RSI_SELL_LOW)
 
 
 def _rsi_buy_low(symbol: str) -> float:
@@ -202,6 +234,16 @@ def evaluate_signal(df: pd.DataFrame, symbol: str = "") -> dict:
             f"BNKN dead zone {config.BNKN_SKIP_SLOT_START}–{config.BNKN_SKIP_SLOT_END} "
             f"(1W/15L, net=−1,986 pts over 90d)", row)
 
+    # ── T27: BankNifty Thursday SELL RSI gate (live path) ──────────────────
+    _t27_max = getattr(config, "BNKN_THU_SELL_RSI_MAX", None)
+    if (_t27_max is not None
+            and symbol == "BANKNIFTY"
+            and candle_ts.weekday() == 3):
+        _rsi_now = float(row.get("rsi", 0) or 0)
+        if _rsi_now >= float(_t27_max):
+            return _no_signal(
+                f"T27: BNKN Thu SELL RSI gate — RSI={_rsi_now:.1f} >= {_t27_max}", row)
+
     # ── NIFTY BUY lunch-hour dead zone 11:30–12:30 ─────────────────────────
     # Pre-check: only skip if conditions look like BUY (Supertrend GREEN)
     # Full directional check happens below; this guards the time window early.
@@ -212,6 +254,15 @@ def evaluate_signal(df: pd.DataFrame, symbol: str = "") -> dict:
             f"NIFTY BUY dead zone {config.NIFTY_BUY_SKIP_START}–{config.NIFTY_BUY_SKIP_END} "
             f"(0W/4L, net=−141 pts over 90d)", row)
 
+    # ── NIFTY SELL mid-morning dead zone 11:00–11:30 ────────────────────────
+    if _nifty_sell_skip_slot(symbol, "SELL" if int(_row_st or 0) == -1 else "BUY",
+                             candle_ts.time()):
+        _ss = getattr(config, "NIFTY_SELL_SKIP_START", "11:00")
+        _se = getattr(config, "NIFTY_SELL_SKIP_END",   "11:30")
+        return _no_signal(
+            f"NIFTY SELL dead zone {_ss}–{_se} "
+            f"(14.3% WR 1W/6L, net=−261 pts over 180d)", row)
+
     # ── ADX filter ─────────────────────────────────────────────────────────
     adx_val = row.get("adx", 0)
     if pd.isna(adx_val) or adx_val < config.ADX_THRESHOLD:
@@ -220,14 +271,24 @@ def evaluate_signal(df: pd.DataFrame, symbol: str = "") -> dict:
     if adx_val > adx_max:
         return _no_signal(f"Overextended — ADX={adx_val:.1f} > {adx_max}", row)
 
-    # ── ADX dead zone 33–38 ─────────────────────────────────────────────────
-    adx_dz_lo = getattr(config, "ADX_DEAD_ZONE_LOW",  None)
-    adx_dz_hi = getattr(config, "ADX_DEAD_ZONE_HIGH", None)
+    # ── ADX dead zone (per-symbol: NIFTY SELL=25–32, others=33–38) ─────────
+    _sym_for_dz = str(row.get("symbol") or symbol)
+    _row_st_val = int(row.get("st_signal", 0) or 0)
+    if _sym_for_dz == "NIFTY":
+        adx_dz_lo = getattr(config, "NIFTY_ADX_DEAD_ZONE_LOW",  getattr(config, "ADX_DEAD_ZONE_LOW",  None))
+        adx_dz_hi = getattr(config, "NIFTY_ADX_DEAD_ZONE_HIGH", getattr(config, "ADX_DEAD_ZONE_HIGH", None))
+        _dz_sell_only = bool(getattr(config, "NIFTY_ADX_DEAD_ZONE_SELL_ONLY", False))
+    else:
+        adx_dz_lo = getattr(config, "ADX_DEAD_ZONE_LOW",  None)
+        adx_dz_hi = getattr(config, "ADX_DEAD_ZONE_HIGH", None)
+        _dz_sell_only = False
     if adx_dz_lo is not None and adx_dz_hi is not None:
         if adx_dz_lo <= adx_val < adx_dz_hi:
-            return _no_signal(
-                f"ADX dead zone — ADX={adx_val:.1f} in [{adx_dz_lo},{adx_dz_hi}) "
-                f"(9% WR Nifty / 33% WR BNKN over 180d)", row)
+            # SELL-only: skip block if this is a BUY setup (ST GREEN)
+            if not _dz_sell_only or _row_st_val == -1:
+                return _no_signal(
+                    f"ADX dead zone — ADX={adx_val:.1f} in [{adx_dz_lo},{adx_dz_hi}) "
+                    f"({'NIFTY SELL only — 15.8% WR 180d' if _sym_for_dz == 'NIFTY' else '33% WR BNKN 180d'})", row)
 
     # ── Opening noise filter ────────────────────────────────────────────────
     if candle_ts.time() < datetime.time(9, 40):
@@ -281,6 +342,18 @@ def evaluate_signal(df: pd.DataFrame, symbol: str = "") -> dict:
         st_buy_lbl  = "Supertrend GREEN"
         st_sell_lbl = "Supertrend RED"
 
+    # ── Gap Filter (T19) — supports dict {sym: pct} or single float ──────────
+    gap_pct = float(row.get("gap_pct_today") or 0.0)
+    _gap_cfg = getattr(config, "GAP_FILTER_PCT", None)
+    gap_limit = _gap_cfg.get(symbol) if isinstance(_gap_cfg, dict) else _gap_cfg
+    gap_ok = (gap_limit is None) or (gap_pct <= gap_limit)
+
+    # ── Max daily SL-hits filter (T16) — supports dict {sym: n} or int ───────
+    sl_hits = int(row.get("sl_hits_today") or 0)
+    _sl_cfg = getattr(config, "MAX_SL_PER_SYMBOL_DAY", None)
+    sl_limit = _sl_cfg.get(symbol) if isinstance(_sl_cfg, dict) else _sl_cfg
+    sl_hits_ok = (sl_limit is None) or (sl_hits < sl_limit)
+
     # ── ORB filter (BUY only) ────────────────────────────────────────────────
     orb_filter  = getattr(config, "ORB_FILTER", False)
     orb_symbols = getattr(config, "ORB_SYMBOLS", [])
@@ -300,6 +373,8 @@ def evaluate_signal(df: pd.DataFrame, symbol: str = "") -> dict:
         "Price > EMA21"                       : close > ema_s,
         f"RSI {rsi_lo:.0f}-{rsi_hi:.0f}"     : rsi_lo <= rsi_val <= rsi_hi,
         "Price above VWAP"                    : close > vwap_val,
+        "Gap limit OK"                        : gap_ok,
+        "Max daily SL OK"                     : sl_hits_ok,
     }
     if orb_label:
         buy_conditions[orb_label] = orb_buy_ok
@@ -308,8 +383,10 @@ def evaluate_signal(df: pd.DataFrame, symbol: str = "") -> dict:
     sell_conditions = {
         st_sell_lbl         : st_sell_ok,
         "Price < EMA21"     : close < ema_s,
-        f"RSI {config.RSI_SELL_LOW}-{_rsi_sell_high(symbol):.0f}": config.RSI_SELL_LOW <= rsi_val <= _rsi_sell_high(symbol),
+        f"RSI {_rsi_sell_low(symbol):.0f}-{_rsi_sell_high(symbol):.0f}": _rsi_sell_low(symbol) <= rsi_val <= _rsi_sell_high(symbol),
         "Price below VWAP"  : close < vwap_val,
+        "Gap limit OK"                        : gap_ok,
+        "Max daily SL OK"                     : sl_hits_ok,
     }
 
     base = {
@@ -392,10 +469,21 @@ def eval_entry_signal(row) -> str:
     prev_st_sig = row.get("prev_st_signal")   # None if not supplied
 
     adx_max    = config.ADX_MAX if isinstance(config.ADX_MAX, (int, float)) else 60
-    adx_dz_lo  = getattr(config, "ADX_DEAD_ZONE_LOW",  None)
-    adx_dz_hi  = getattr(config, "ADX_DEAD_ZONE_HIGH", None)
-    in_dead_zone = (adx_dz_lo is not None and adx_dz_hi is not None
+    # Per-symbol ADX dead zone: NIFTY uses NIFTY_ADX_DEAD_ZONE_*, others use global ADX_DEAD_ZONE_*
+    # NIFTY dead zone is SELL-only when NIFTY_ADX_DEAD_ZONE_SELL_ONLY=True (BUY allowed in 25–32).
+    if symbol == "NIFTY":
+        adx_dz_lo = getattr(config, "NIFTY_ADX_DEAD_ZONE_LOW",  getattr(config, "ADX_DEAD_ZONE_LOW",  None))
+        adx_dz_hi = getattr(config, "NIFTY_ADX_DEAD_ZONE_HIGH", getattr(config, "ADX_DEAD_ZONE_HIGH", None))
+        nifty_dz_sell_only = bool(getattr(config, "NIFTY_ADX_DEAD_ZONE_SELL_ONLY", False))
+    else:
+        adx_dz_lo = getattr(config, "ADX_DEAD_ZONE_LOW",  None)
+        adx_dz_hi = getattr(config, "ADX_DEAD_ZONE_HIGH", None)
+        nifty_dz_sell_only = False
+    # When sell-only: block SELL in dead zone, always allow BUY.
+    # st_sig == -1 means current candle is RED (SELL setup); st_sig == 1 means GREEN (BUY).
+    _in_dz_range = (adx_dz_lo is not None and adx_dz_hi is not None
                     and adx_dz_lo <= adx_val < adx_dz_hi)
+    in_dead_zone = _in_dz_range and (not nifty_dz_sell_only or st_sig == -1)
     adx_ok     = ((not np.isnan(adx_val))
                   and config.ADX_THRESHOLD <= adx_val <= adx_max
                   and not in_dead_zone)
@@ -416,6 +504,54 @@ def eval_entry_signal(row) -> str:
             import datetime as _dt
             if t.time() < _dt.time(h, m):
                 nifty_sell_blocked = True
+
+    # ── T27: BANKNIFTY Thursday SELL RSI gate ────────────────────────────────
+    # Thu SELL RSI 36–40: 20% WR, −940 pts. Same band Mon/Fri: 55–66% WR.
+    # Activated when BNKN_THU_SELL_RSI_MAX is set (e.g. 36); None = disabled.
+    bnkn_thu_sell_rsi_max = getattr(config, "BNKN_THU_SELL_RSI_MAX", None)
+    bnkn_thu_sell_rsi_blocked = False
+    if (symbol == "BANKNIFTY"
+            and bnkn_thu_sell_rsi_max is not None
+            and st_sig == -1):
+        dt_raw_t27 = row.get("datetime")
+        if dt_raw_t27 is not None:
+            import pandas as _pd27
+            import datetime as _dt27
+            t27 = _pd27.to_datetime(dt_raw_t27)
+            if t27.tzinfo is not None:
+                t27 = t27.tz_convert("Asia/Kolkata").tz_localize(None)
+            if t27.weekday() == 3 and rsi_val >= float(bnkn_thu_sell_rsi_max):
+                bnkn_thu_sell_rsi_blocked = True
+
+    # ── T28: BANKNIFTY no SELL re-entry same day after SL hit ────────────────
+    # Activated when BNKN_NO_SELL_REENTRY_AFTER_SL = True (default False).
+    # sl_hit_sell_today flag injected by backtester / app.py per symbol per day.
+    bnkn_sell_reentry_blocked = (
+        symbol == "BANKNIFTY"
+        and bool(getattr(config, "BNKN_NO_SELL_REENTRY_AFTER_SL", False))
+        and st_sig == -1
+        and bool(row.get("sl_hit_sell_today", False))
+    )
+
+    # ── NIFTY no SELL re-entry same day after SELL SL hit ────────────────────
+    # 180d forensic: 2 days with double SELL SL = −180 pts; 0 winners removed.
+    # Mirrors T28. sl_hit_sell_today flag injected by backtester per symbol per day.
+    nifty_sell_reentry_blocked = (
+        symbol == "NIFTY"
+        and bool(getattr(config, "NIFTY_NO_SELL_REENTRY_AFTER_SL", False))
+        and st_sig == -1
+        and bool(row.get("sl_hit_sell_today", False))
+    )
+
+    # ── NIFTY no BUY re-entry same day after BUY SL hit ─────────────────────
+    # 9-trade forensic: 2026-07-09 double BUY = −126.7 pts; 0 winners on re-entry.
+    # sl_hit_buy_today flag injected by backtester per symbol per day.
+    nifty_buy_reentry_blocked = (
+        symbol == "NIFTY"
+        and bool(getattr(config, "NIFTY_NO_BUY_REENTRY_AFTER_SL", False))
+        and st_sig == 1
+        and bool(row.get("sl_hit_buy_today", False))
+    )
 
     # ── Supertrend confirmation: N consecutive same-direction candles ─────────
     # Only applied when prev_st_signal is available (backtester / live path).
@@ -454,6 +590,18 @@ def eval_entry_signal(row) -> str:
     else:
         orb_buy_ok = True
 
+    # ── Gap Filter (T19) — supports dict {sym: pct} or single float ──────────
+    gap_pct = float(row.get("gap_pct_today") or 0.0)
+    _gap_cfg = getattr(config, "GAP_FILTER_PCT", None)
+    gap_limit = _gap_cfg.get(symbol) if isinstance(_gap_cfg, dict) else _gap_cfg
+    gap_ok = (gap_limit is None) or (gap_pct <= gap_limit)
+
+    # ── Max daily SL-hits filter (T16) — supports dict {sym: n} or int ───────
+    sl_hits = int(row.get("sl_hits_today") or 0)
+    _sl_cfg = getattr(config, "MAX_SL_PER_SYMBOL_DAY", None)
+    sl_limit = _sl_cfg.get(symbol) if isinstance(_sl_cfg, dict) else _sl_cfg
+    sl_hits_ok = (sl_limit is None) or (sl_hits < sl_limit)
+
     # ── VIX filter (BUY + SELL): skip on extreme volatility days ─────────────
     vix_filter = getattr(config, "VIX_FILTER", False)
     if vix_filter:
@@ -470,14 +618,23 @@ def eval_entry_signal(row) -> str:
                and rsi_buy_lo <= rsi_val <= rsi_buy_hi
                and close > vwap_val
                and orb_buy_ok
-               and vix_ok)
+               and vix_ok
+               and gap_ok
+               and sl_hits_ok
+               and not nifty_buy_reentry_blocked)   # NIFTY no BUY re-entry after SL
 
+    rsi_sell_lo = _rsi_sell_low(symbol)
     rsi_sell_hi = _rsi_sell_high(symbol)
     sell_all = (adx_ok and st_sell_confirmed
                 and close < ema_s
-                and config.RSI_SELL_LOW <= rsi_val <= rsi_sell_hi
+                and rsi_sell_lo <= rsi_val <= rsi_sell_hi
                 and close < vwap_val
                 and not nifty_sell_blocked
+                and not bnkn_thu_sell_rsi_blocked        # T27: BNKN Thu SELL RSI gate
+                and not bnkn_sell_reentry_blocked        # T28: BNKN no SELL re-entry after SL
+                and not nifty_sell_reentry_blocked       # NIFTY no SELL re-entry after SL
+                and gap_ok
+                and sl_hits_ok
                 and vix_ok)
 
     if buy_all:  return SIGNAL_BUY

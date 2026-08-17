@@ -17,7 +17,7 @@ from feed.angel_auth import get_session
 from feed.data_feed import fetch_candles, fetch_vix_daily
 from engine.backtester import run_backtest, summary_stats
 
-DAYS_BACK   = 186        # slight over-fetch to absorb indicator warmup
+DAYS_BACK   = 196        # slight over-fetch to absorb indicator warmup
 PERIODS     = [10, 20, 30, 60, 90, 180, 365, 730]
 # Largest standard period that fits within the fetched window (used for KPI cards / labels).
 REPORT_PERIOD = max(p for p in PERIODS if p <= DAYS_BACK)
@@ -566,6 +566,16 @@ def main():
             continue
         print(f"{len(df)} candles")
 
+        # Strip today's partial (live) candles so the backtest always ends at
+        # yesterday's completed session and produces reproducible numbers.
+        import datetime as _dt_strip
+        _today_str = _dt_strip.date.today().isoformat()
+        _before = len(df)
+        df = df[df["datetime"].astype(str).str[:10] < _today_str].copy()
+        if len(df) < _before:
+            print(f"  [strip] removed {_before - len(df)} today candles "
+                  f"(ends at {str(df['datetime'].max())[:10]})")
+
         data_range[sym] = {
             "from"   : str(df["datetime"].min())[:10],
             "to"     : str(df["datetime"].max())[:10],
@@ -633,10 +643,16 @@ def main():
             "SL_CAP_NIFTY_PTS"         : config.SL_CAP_PTS.get("NIFTY"),
             "ATR_SL_MULT_BANKNIFTY"    : config.ATR_SL_MULT_BANKNIFTY,
             "BNKN_DEAD_ZONE"           : f"{config.BNKN_SKIP_SLOT_START}-{config.BNKN_SKIP_SLOT_END}",
-            "SKIP_EXPIRY_NIFTY"        : "Thursday",
-            "SKIP_EXPIRY_BANKNIFTY"    : "None",
-            "EOD_SLIPPAGE_NIFTY"       : getattr(config, "EOD_SLIPPAGE_PTS", {}).get("NIFTY", 0),
-            "EOD_SLIPPAGE_BNKN"        : getattr(config, "EOD_SLIPPAGE_PTS", {}).get("BANKNIFTY", 0),
+            "SKIP_EXPIRY_NIFTY"             : "Tuesday",
+            "SKIP_EXPIRY_BANKNIFTY"         : "None",
+            "NIFTY_ADX_DEAD_ZONE"           : f"{getattr(config,'NIFTY_ADX_DEAD_ZONE_LOW',25)}-{getattr(config,'NIFTY_ADX_DEAD_ZONE_HIGH',32)} (SELL only)",
+            "RSI_BUY_HIGH_NIFTY"            : getattr(config, "RSI_BUY_HIGH_NIFTY", config.RSI_BUY_HIGH),
+            "ST_CONFIRM_CANDLES_NIFTY"       : config.ST_CONFIRM_CANDLES_NIFTY,
+            "BNKN_ADX_DEAD_ZONE"            : f"{config.ADX_DEAD_ZONE_LOW}-{config.ADX_DEAD_ZONE_HIGH}",
+            "NIFTY_SELL_SKIP_SLOT"          : f"{getattr(config,'NIFTY_SELL_SKIP_START','11:00')}-{getattr(config,'NIFTY_SELL_SKIP_END','11:30')}",
+            "NIFTY_NO_SELL_REENTRY_AFTER_SL": getattr(config, "NIFTY_NO_SELL_REENTRY_AFTER_SL", False),
+            "EOD_SLIPPAGE_NIFTY"            : getattr(config, "EOD_SLIPPAGE_PTS", {}).get("NIFTY", 0),
+            "EOD_SLIPPAGE_BNKN"             : getattr(config, "EOD_SLIPPAGE_PTS", {}).get("BANKNIFTY", 0),
         },
         "data_range": data_range,
         "results"   : results,

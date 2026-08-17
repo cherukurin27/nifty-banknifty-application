@@ -24,6 +24,7 @@ Exit logic (per-candle order):
 
 Extra filters (config-driven):
   SKIP_EXPIRY_DAY — skip all new entries on the symbol's weekly expiry weekday
+                    NIFTY = Tuesday (weekday 1); BankNifty = None (not skipped)
 
 Dependencies:
   engine.signal_engine.eval_entry_signal — shared 5-filter entry logic (single source of truth)
@@ -41,7 +42,8 @@ import config
 from engine.indicators import add_indicators, weekly_trend_buy_ok
 from engine.signal_engine import (SIGNAL_BUY, SIGNAL_SELL, SIGNAL_NONE,
                                    eval_entry_signal, _bnkn_skip_slot,
-                                   _nifty_buy_skip_slot, _rsi_buy_high)
+                                   _nifty_buy_skip_slot, _nifty_sell_skip_slot,
+                                   _rsi_buy_high)
 from engine.utils import strip_tz, force_exit_dt
 
 
@@ -84,6 +86,11 @@ def _nifty_buy_slot_skip(symbol: str, direction: str, t: datetime.time) -> bool:
     return _nifty_buy_skip_slot(symbol, direction, t)
 
 
+def _nifty_sell_slot_skip(symbol: str, direction: str, t: datetime.time) -> bool:
+    """Thin wrapper — delegates to signal_engine._nifty_sell_skip_slot for the backtester."""
+    return _nifty_sell_skip_slot(symbol, direction, t)
+
+
 def run_backtest(df_full: pd.DataFrame, symbol: str,
                  vix_by_date: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     df_full = df_full.copy()
@@ -105,6 +112,10 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
     cb_threshold_pct = float(getattr(config, "CIRCUIT_BREAKER_THRESHOLD", 0.85))
     day_consec_full_sl = 0   # consecutive full SL-hits today
     circuit_blown      = False  # True = no new entries for rest of day
+    # ── SELL/BUY re-entry block state (resets each day) ──────────────────────
+    sl_hit_sell_today  = False  # True after first SELL SL hit this day
+    sl_hit_buy_today   = False  # True after first BUY  SL hit this day (NIFTY rule)
+    sl_hits_today      = 0      # track daily SL hit count (for T16)
     # SL cap resolution:
     #   Nifty        : fixed pts from SL_CAP_PTS — no ATR mult
     #   BankNifty    : 2×ATR(14) dynamic floor, hard-capped at SL_CAP_PTS["BANKNIFTY"] (150 pts)
@@ -144,6 +155,9 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
             prev_date          = cdate
             day_consec_full_sl = 0
             circuit_blown      = False
+            sl_hit_sell_today  = False   # reset SELL/BUY re-entry block each day
+            sl_hit_buy_today   = False
+            sl_hits_today      = 0       # reset SL hits count daily
 
         # Stamp st_history for per-symbol ST confirm check
         max_confirm = max(
@@ -159,6 +173,10 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
         # Attach today's VIX open so eval_entry_signal can apply the VIX filter
         if vix_by_date:
             row_with_prev["vix_open"] = vix_by_date.get(str(cdate), 0)
+        # Attach SELL/BUY re-entry block flags for T28 (BNKN) and NIFTY rules
+        row_with_prev["sl_hit_sell_today"] = sl_hit_sell_today
+        row_with_prev["sl_hit_buy_today"]  = sl_hit_buy_today
+        row_with_prev["sl_hits_today"]     = sl_hits_today
 
         sig_label = eval_entry_signal(row_with_prev)
 
@@ -206,6 +224,7 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
                       (direction == SIGNAL_SELL and high >= sl_frozen))
             if sl_hit:
                 closed_pts = _close(trades, open_trade, cdt, sl_frozen, "SL Hit")
+                sl_hits_today += 1       # increment daily SL hits count
                 # ── circuit breaker update ────────────────────────────────────
                 if cb_limit > 0:
                     if atr_cap_mult is not None and atr_val:
@@ -220,6 +239,11 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
                             circuit_blown = True
                     else:
                         day_consec_full_sl = 0   # non-full-hit resets the streak
+                # ── SELL/BUY re-entry block: set flag after direction SL hit ──
+                if open_trade["direction"] == SIGNAL_SELL and closed_pts < 0:
+                    sl_hit_sell_today = True
+                if open_trade["direction"] == SIGNAL_BUY and closed_pts < 0:
+                    sl_hit_buy_today = True
                 open_trade = None; pending_rev = None
                 continue
 
@@ -242,7 +266,7 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
                 open_trade["sl"] = max(open_trade["sl"], hard_sl)
             else:
                 hard_sl = round(entry + live_cap, 2)
-                open_trade["sl"] = max(open_trade["sl"], hard_sl)
+                open_trade["sl"] = min(open_trade["sl"], hard_sl)
 
             # ── 5. EOD force exit (± realistic slippage) ─────────────────────
             if cdt_n >= force_exit_dt(cdate):
@@ -274,7 +298,8 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
                         and not circuit_blown
                         and not _is_expiry_skip(symbol, cdate)
                         and not _bnkn_slot_skip(symbol, cdt_n.time())
-                        and not _nifty_buy_slot_skip(symbol, sig_label, cdt_n.time())
+                        and not _nifty_buy_skip_slot(symbol, sig_label, cdt_n.time())
+                        and not _nifty_sell_slot_skip(symbol, sig_label, cdt_n.time())
                         and not (sig_label == SIGNAL_BUY
                                  and not bool(weekly_buy_ok_series.iloc[i]))):
                     open_trade = _open(symbol, cdate, cdt, close, sig_label,
@@ -295,6 +320,7 @@ def run_backtest(df_full: pd.DataFrame, symbol: str,
             if _is_expiry_skip(symbol, cdate):                             continue
             if _bnkn_slot_skip(symbol, cdt_n.time()):                      continue
             if _nifty_buy_slot_skip(symbol, sig_label, cdt_n.time()):      continue
+            if _nifty_sell_slot_skip(symbol, sig_label, cdt_n.time()):     continue
             if (sig_label == SIGNAL_BUY
                     and not bool(weekly_buy_ok_series.iloc[i])):            continue
 

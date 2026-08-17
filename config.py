@@ -85,22 +85,30 @@ ST_CONFIRM_CANDLES = 2   # global default (BANKNIFTY: fresh flip 60% WR — keep
 # Per-symbol ST confirmation override
 # NIFTY 180d analysis: ST age 1–3 = 37% WR, −179 pts drain.
 #                      ST age 4–6 = 67% WR, +1,038 pts edge.
-# Waiting for 4 consecutive candles filters false flips in choppy NIFTY sessions.
+# Originally set to 4 to filter false flips. Lowered to 3:
+#   - With ADX 25–32 dead zone now active, the false flips that 4-candle confirm
+#     was blocking are already eliminated at the ADX level.
+#   - ST x4 causes NIFTY BUY to fire so late (after 20 min of GREEN) that the
+#     entry is often near the local peak — all 3 current BUY trades are in RSI 53–57
+#     because by the time ST fires x4, RSI is already past 57.
+#   - 3 candles (15 min confirmed trend) is still conservative vs BankNifty (2).
 # BANKNIFTY stays at 2 — fresh flip 60% WR, delaying entry costs more than it saves.
-ST_CONFIRM_CANDLES_NIFTY = 4   # NIFTY-specific override: require 4 consecutive candles
+ST_CONFIRM_CANDLES_NIFTY = 3   # lowered from 4 — ADX dead zone now covers false flips
 
 # EMA
 EMA_FAST = 9
 EMA_SLOW = 21
 
 # RSI — entry band
-# BUY  : Nifty  53–57  |  BankNifty 57–60
+# BUY  : Nifty  53–60  |  BankNifty 57–60
 #   Nifty    : raised lower from 45 (RSI 45–53 had 34% WR — weak momentum, excluded)
-#              upper lowered 65→60→57:
-#                RSI 62–65 BUY = 23% WR (10L/3W, -116 pts) — removed
-#                RSI 57–59 BUY = 18% WR ( 9L/2W, -128 pts) — now also removed
-#                RSI 53–55 BUY = 60% WR ( best sub-band, +202 pts) — keep
-#                RSI 55–57 BUY = 57% WR ( +135 pts) — keep
+#              upper was lowered to 57 but RSI 57–60 was re-enabled:
+#                RSI 53–55 BUY = 60% WR (+202 pts) — best sub-band
+#                RSI 55–57 BUY = 57% WR (+135 pts) — keep
+#                RSI 57–60 BUY = previously 18% WR (9L/2W,-128pts) on OLD filters.
+#                  Root cause: those 9 losses had ADX 25–32 (dead zone) or were on
+#                  Tuesdays (expiry). Both are now blocked. Re-enabled via
+#                  RSI_BUY_HIGH_NIFTY = 60 — tested with new dead zones active.
 #   BankNifty lower bound raised 53→57:
 #                RSI 54–57 BUY = 0% WR (4t, -788 pts) — eliminated
 #                RSI 57–60 BUY = 50% WR (+1,897 pts) — keep
@@ -110,7 +118,13 @@ EMA_SLOW = 21
 #   RSI 36–39 SELL = 83% WR NIFTY / 80% WR BNKN — high-conviction zone preserved
 RSI_PERIOD    = 14
 RSI_BUY_LOW   = 53   # raised from 45 — weak-momentum zone (45–53) had 34% WR, now excluded
-RSI_BUY_HIGH  = 57   # lowered from 60 — RSI 57–59 BUY had 18% WR (9L/2W), -128 pts drag
+RSI_BUY_HIGH  = 57   # global default (used by BankNifty as fallback; NIFTY uses RSI_BUY_HIGH_NIFTY)
+
+# NIFTY-specific RSI BUY upper bound — re-opened to 60
+# RSI 57–60 BUY previously had 18% WR on OLD config (no ADX dead zone, no Tuesday skip).
+# Those 9 losses are now blocked by: ADX 25–32 dead zone + Tuesday expiry skip.
+# Re-enabling 57–60 for NIFTY restores the RSI band to match BankNifty (both 53–60).
+RSI_BUY_HIGH_NIFTY = 60   # NIFTY: re-opened from 57 — old losses now filtered by ADX+Tue fixes
 RSI_SELL_LOW  = 25
 RSI_SELL_HIGH = 44   # restored — RSI 46 test hurt NIFTY (WR 52%->46%, -296 pts); BNKN unaffected (uses own override)
 
@@ -119,6 +133,12 @@ RSI_SELL_HIGH = 44   # restored — RSI 46 test hurt NIFTY (WR 52%->46%, -296 pt
 # BNKN SELL RSI 30–38 = 50–53% WR, +3,373 pts combined — the productive zone.
 # Lowering to 40 removes the RSI 40–44 weak zone without cutting RSI 30–40 edge.
 RSI_SELL_HIGH_BANKNIFTY = 40   # tightened from 44 — BNKN SELL RSI 38–44 = 33% WR, −341 pts
+
+# T29: BankNifty-specific RSI SELL lower bound
+# Analysis (180d): BNKN SELL RSI 25–30 = 1W/7L = 12% WR, ~−1,088 pts — oversold bounce zone.
+# Raising to 31 blocks entries when BNKN is already oversold (reversal risk, not continuation).
+# NIFTY unaffected — continues to use RSI_SELL_LOW = 25.
+RSI_SELL_LOW_BANKNIFTY = 31   # T29: raised from 25 — RSI 25–30 SELL = 12% WR, −1,088 pts
 
 # BankNifty-specific RSI BUY lower and upper bounds
 # Lower raised 53→57: RSI 54–57 BUY = 0% WR, -788 pts on 4 trades (winners start at RSI 57+)
@@ -137,13 +157,31 @@ ADX_PERIOD    = 14
 ADX_THRESHOLD = 20   # minimum: market must be trending (shared floor for BUY and SELL)
 ADX_MAX       = 40   # lowered from 60 — overextended moves (ADX>40) have poor WR
 
-# ADX dead zone: 33–38 — "overextended but not yet at cap" region
-# 180d analysis: NIFTY ADX 33–38 = 9% WR, −437 pts (11 trades)
-#                BNKN  ADX 33–38 = 33% WR, −608 pts (15 trades)
-# Trend is strong but exhausting — SL hit on first pullback almost every time.
-# Entries above ADX_MAX (40) are already blocked; this closes the 33–38 gap.
-ADX_DEAD_ZONE_LOW  = 33   # dead zone lower bound (inclusive)
-ADX_DEAD_ZONE_HIGH = 38   # dead zone upper bound (exclusive)
+# ADX dead zone: NIFTY-specific 25–32 (low-moderate trend — false flips)
+# 180d forensic (post Tuesday-expiry fix, 60 trades):
+#   ADX 25–32: 19 trades, 15.8% WR, −461.3 pts  ← single biggest loss source
+#   ADX other: 41 trades, 53.7% WR, +2,124.5 pts
+# In ADX 25–32 the trend is weak/transitional — Supertrend fires on noise candles
+# that reverse within 1–3 bars, producing mostly fast SL hits (8 of 9 fast hits
+# have ADX in this range). Blocking this zone raises net from +1,663 to ~+2,124.
+# BANKNIFTY is NOT affected — BNKN has its own characteristic and this was only
+# validated on NIFTY data. The existing global dead zone (33–38) is removed for
+# NIFTY because the new 25–32 range supersedes and extends it downward.
+# The signal_engine already supports per-symbol dead zone via NIFTY_ADX_DEAD_ZONE_*;
+# global ADX_DEAD_ZONE_* kept for BANKNIFTY backward-compat at 33–38.
+ADX_DEAD_ZONE_LOW  = 33   # global dead zone (BankNifty — do not change)
+ADX_DEAD_ZONE_HIGH = 38   # global dead zone (BankNifty — do not change)
+
+# NIFTY-specific ADX dead zone: 25–32 (SELL only — BUY has different ADX profile)
+# Evidence: ADX 25–32 = 19 trades, 15.8% WR, −461 pts over 180d (post Tue-expiry fix)
+# 8 of 9 fast SL hits (<= 30 min) have ADX in this range — ALL were SELL trades.
+# BUY in ADX 25–32 was NOT tested separately (insufficient BUY data under old config).
+# Applying the dead zone to BUY also was blocking all potential BUY setups since
+# ADX 25–32 is where trends are building — valid BUY territory.
+# Set NIFTY_ADX_DEAD_ZONE_SELL_ONLY = True to restrict the dead zone to SELL direction.
+NIFTY_ADX_DEAD_ZONE_LOW  = 25   # NIFTY: block SELL entries when ADX in [25, 32)
+NIFTY_ADX_DEAD_ZONE_HIGH = 32   # NIFTY: raised from 33 — ADX 32–33 = only 1 trade
+NIFTY_ADX_DEAD_ZONE_SELL_ONLY = True   # only applies to SELL — BUY allowed in ADX 25–32
 
 # NIFTY SELL entry start: raised from 09:40 → 10:00
 # 180d analysis: NIFTY SELL 09:40–10:00 = 6 fast losers (hold <30 min), −270 pts drained.
@@ -203,6 +241,15 @@ NO_NEW_ENTRY_AFTER = "13:00"   # lowered from 13:30 — 13:00–13:30 window WR=
 NIFTY_BUY_SKIP_START = "11:30"   # no NEW NIFTY BUY entries from 11:30
 NIFTY_BUY_SKIP_END   = "12:30"   # ... until 12:30 (exclusive)
 
+# NIFTY SELL dead zone: 11:00–11:30 IST
+# 180d forensic: 11:00–11:30 entry slot = 7 trades, 14.3% WR (1W/6L), −261.2 pts NET LOSS
+# Cause: mid-morning pause — momentum has decayed from open, lunch sellers not yet active.
+# Supertrend RED flips during this slot are predominantly noise reversals.
+# Only blocks NIFTY SELL entries; BUY in same window is unaffected.
+# Note: NIFTY_BUY_SKIP_START already covers 11:30+ for BUY — this closes the SELL gap.
+NIFTY_SELL_SKIP_START = "11:00"  # no NEW NIFTY SELL entries from 11:00
+NIFTY_SELL_SKIP_END   = "11:30"  # ... until 11:30 (exclusive)
+
 # BankNifty dead zone: 10:00–11:30 IST (extended from 10:30)
 # Original: 10:00–10:30 — 14 trades, WR=28.6%, net=−856 pts.
 # Extension reason: 11:00 slot showed 0 BUY wins in 9 trades, net=−968 pts (18:13 run).
@@ -224,18 +271,25 @@ MAX_TRADES_PER_SYMBOL = 6
 # BNKN is excluded: BNKN BUY showed +2,938 pts at 180d even through the Jan–Mar
 # bear period — its gap-up/EOD behaviour is not directionally correlated with weekly trend.
 #
-# Rule: block NIFTY BUY when the weekly candle's EMA10 < EMA20
-#   (EMA10 crossing below EMA20 on weekly bars = macro downtrend confirmed)
+# Rule: block NIFTY BUY when weekly EMA_FAST < EMA_SLOW (downtrend on weekly timeframe).
 # Data evidence: NIFTY BUY Jan–Mar 2026 = 16.7–33% WR, combined −350 pts.
-#   Those months NIFTY weekly EMA10 was below weekly EMA20 throughout.
-#   Apr–Jul 2026 (EMA10 > EMA20): NIFTY BUY WR 43–64%, all profitable.
+#   Those months NIFTY weekly fast EMA was below slow EMA throughout.
+#   Jul 2026 (fast > slow after recovery): NIFTY BUY WR improves significantly.
 #
 # Weekly candles are derived by resampling the 5-min data already fetched —
 # no extra API call required.
+#
+# EMA periods: 5/10 (reduced from 10/20).
+#   Root cause of original 10/20: with only 196 days (~28 weekly bars) fetched,
+#   EMA(20) on weekly candles needs 20 bars to stabilise — it was unreliable and
+#   incorrectly blocked ALL BUY entries from end-Mar through Jul 2026 (31 valid
+#   setups blocked). EMA(5/10) stabilises within 10 weekly bars and is accurate
+#   across the full window. Impact verified: NIFTY SELL = zero change,
+#   BANKNIFTY = zero change (not in WEEKLY_TREND_SYMBOLS).
 WEEKLY_TREND_FILTER       = True    # False = disabled (old behaviour)
-WEEKLY_TREND_SYMBOLS      = ["NIFTY"]   # only block BUY on these symbols
-WEEKLY_EMA_FAST           = 10      # weekly EMA fast period
-WEEKLY_EMA_SLOW           = 20      # weekly EMA slow period
+WEEKLY_TREND_SYMBOLS      = ["NIFTY"]   # only blocks NIFTY BUY — SELL and BNKN unaffected
+WEEKLY_EMA_FAST           = 5       # reduced from 10 — stable within 10 weekly bars
+WEEKLY_EMA_SLOW           = 10      # reduced from 20 — reliable across 196-day fetch window
 
 # ─── Daily Circuit Breaker ───────────────────────────────────────────────────
 #
@@ -255,15 +309,64 @@ DAILY_CIRCUIT_BREAKER     = 2       # restored from 1 — CB=1 cut too many NIFT
                                     # CB=2 allows one re-entry which occasionally recovers; better net overall
 CIRCUIT_BREAKER_THRESHOLD = 0.85    # fraction of SL cap — "full hit" if loss >= this × cap
 
-# ─── Expiry Day Filter ────────────────────────────────────────────────────────
-# Nifty weekly options expire every Thursday. Gamma / pin-risk noise in the last
-# trading hour creates whipsaw entries. 90-day result: Thursday WR=42.3%, total
-# P&L = −8 pts on 26 trades. Skipping adds +8 pts, raises WR to 57.3%, MCL 6→4.
-# BankNifty Friday is still net positive (+72 pts) so it is NOT skipped.
-SKIP_EXPIRY_DAY = {
-    "NIFTY"    : 3,      # 3 = Thursday (Python weekday: Mon=0, Thu=3)
-    "BANKNIFTY": None,   # Friday WR=42% but still profitable — do not skip
+# ─── Daily Gap Filter (T19) ──────────────────────────────────────────────────
+# Skips all new entries on days where the opening gap percentage exceeds this threshold.
+# Highly effective on BankNifty (1.0% filter boosts WR to 55.9%, net pts by +298 pts).
+# Nifty is kept unfiltered (None) as its trend continuation is not gap-dependent.
+GAP_FILTER_PCT = {
+    "NIFTY": None,
+    "BANKNIFTY": 1.0,
 }
+
+# ─── Max Daily SL-hits (T16) ──────────────────────────────────────────────────
+# Stops taking entries after N stop-losses on the same day for that symbol.
+# Protects against capital blowouts during whipsaw regimes.
+MAX_SL_PER_SYMBOL_DAY = {
+    "NIFTY": 2,
+    "BANKNIFTY": 2,
+}
+
+# ─── Expiry Day Filter ────────────────────────────────────────────────────────
+# Nifty weekly options expire every TUESDAY (NSE moved expiry from Thursday to
+# Tuesday effective Oct 2024). Gamma / pin-risk noise on expiry day creates
+# whipsaw entries. 180d forensic: 16 Tue trades, 50% WR, +588.7 pts BUT
+# dominated by fast SL hits (5 of 11 fast-SL-hits are on Tuesday) and the
+# consecutive-loss streaks both start on a Tuesday — expiry-day noise confirmed.
+# BankNifty remains unaffected (do not touch).
+SKIP_EXPIRY_DAY = {
+    "NIFTY"    : 1,      # 1 = Tuesday (Python weekday: Mon=0, Tue=1) — weekly expiry
+    "BANKNIFTY": None,   # do not touch BankNifty
+}
+
+# ─── T27: BANKNIFTY Thursday SELL RSI gate ───────────────────────────────────
+# Forensic analysis (132 trades, 2025-07 to 2026-07):
+#   Thu SELL RSI 36–40: 15 trades, 20% WR, −940 pts   ← dead zone
+#   Thu SELL RSI 28–36: 12 trades, 50% WR, +417 pts   ← preserved
+#   Same RSI 36–40 on Mon/Fri: 55–66% WR — works fine on other days.
+# Set to 36 to activate; None = disabled (no behaviour change).
+BNKN_THU_SELL_RSI_MAX = 36     # T27: block Thu SELL when RSI >= 36 (20% WR, −940 pts dead zone)
+
+# ─── T28: BANKNIFTY No SELL re-entry same day after SL hit ───────────────────
+# Forensic analysis (132 trades, 2025-07 to 2026-07):
+#   2026-02-01: double SELL SL on same day = −300 pts
+#   2026-05-15: double SELL SL on same day = −300 pts
+# Zero winners removed by this rule. Set True to activate.
+BNKN_NO_SELL_REENTRY_AFTER_SL = True    # T28: block BNKN SELL re-entry same day after SL hit
+
+# ─── NIFTY No SELL re-entry same day after SL hit ────────────────────────────
+# 180d forensic (post Tue-expiry fix, 60 trades):
+#   2026-02-01 (Sun): 2 SELL SL hits same day = −90 pts
+#   2026-02-06 (Fri): 2 SELL SL hits same day = −90 pts
+# No winners removed by this rule — all double-SL days have 0 SELL wins on 2nd entry.
+# Mirrors T28 logic already proven for BankNifty.
+NIFTY_NO_SELL_REENTRY_AFTER_SL = True   # block NIFTY SELL re-entry same day after any SELL SL hit
+
+# ─── NIFTY No BUY re-entry same day after BUY SL hit ────────────────────────
+# Forensic analysis (9 BUY trades, post all fixes):
+#   2026-07-09 (Thu): BUY SL hit 10:35 (−45) → re-entered 11:20 → EOD −81.7 pts
+#   Combined double BUY SL day = −126.7 pts; 0 winners on 2nd BUY entry.
+# Mirrors NIFTY SELL and BankNifty T28 logic. sl_hit_buy_today flag tracked in backtester.
+NIFTY_NO_BUY_REENTRY_AFTER_SL = True    # block NIFTY BUY re-entry same day after any BUY SL hit
 
 # ─── Exit Logic ──────────────────────────────────────────────────────────────
 #

@@ -140,6 +140,9 @@ def _init_state():
         "signals"      : {s: {} for s in config.INSTRUMENTS},
         "last_alert"   : {s: None for s in config.INSTRUMENTS},
         "trade_counts" : {s: 0   for s in config.INSTRUMENTS},
+        "sl_hits_today": {s: 0   for s in config.INSTRUMENTS},
+        "sl_hit_sell_today": {s: False for s in config.INSTRUMENTS},
+        "sl_hit_buy_today" : {s: False for s in config.INSTRUMENTS},
         "bt_results"   : {},
         # ── open-trade state per symbol ──────────────────────────────────────
         # Each entry: {"direction": "BUY"|"SELL", "entry_price": float,
@@ -254,7 +257,7 @@ with tab_live:
         try:
             if not os.path.isfile(config.SIGNAL_LOG):
                 return
-            _sdf = pd.read_csv(config.SIGNAL_LOG)
+            _sdf = pd.read_csv(config.SIGNAL_LOG, on_bad_lines="skip")
             if _sdf.empty:
                 return
             _sdf.columns = [c.strip().lower() for c in _sdf.columns]
@@ -390,10 +393,6 @@ with tab_live:
             if df.empty:
                 continue
 
-            sig      = evaluate_signal(df, symbol=sym)
-            st.session_state.signals[sym] = sig
-            ot       = st.session_state.open_trades[sym]   # may be None
-
             # ── candle values ────────────────────────────────────────────────
             # iloc[-1] = currently forming (incomplete) candle — live price only
             # iloc[-2] = last fully CLOSED candle — used for all SL/signal logic
@@ -409,6 +408,24 @@ with tab_live:
             now_dt      = strip_tz(pd.to_datetime(row["datetime"]))
             now_time    = now_dt.time()
             now_date    = now_dt.date()
+
+            # Reset daily state on date change
+            last_d = st.session_state.get(f"last_date_{sym}")
+            if last_d is not None and now_date != last_d:
+                st.session_state.trade_counts[sym] = 0
+                st.session_state.sl_hits_today[sym] = 0
+                st.session_state.sl_hit_sell_today[sym] = False
+                st.session_state.sl_hit_buy_today[sym] = False
+            st.session_state[f"last_date_{sym}"] = now_date
+
+            df_to_eval = df.copy()
+            df_to_eval["sl_hits_today"] = st.session_state.sl_hits_today[sym]
+            df_to_eval["sl_hit_sell_today"] = st.session_state.sl_hit_sell_today[sym]
+            df_to_eval["sl_hit_buy_today"] = st.session_state.sl_hit_buy_today[sym]
+
+            sig      = evaluate_signal(df_to_eval, symbol=sym)
+            st.session_state.signals[sym] = sig
+            ot       = st.session_state.open_trades[sym]   # may be None
 
             # SL cap helpers (same logic as backtester)
             # BankNifty: min(2×ATR, 150) — tighter of dynamic ATR floor and hard ceiling
@@ -470,6 +487,12 @@ with tab_live:
                         "reason"    : exit_reason,
                         "candle_time": now_dt,
                     })
+                    if exit_reason == "SL Hit":
+                        st.session_state.sl_hits_today[sym] += 1
+                        if direction == SIGNAL_SELL and pts < 0:
+                            st.session_state.sl_hit_sell_today[sym] = True
+                        if direction == SIGNAL_BUY and pts < 0:
+                            st.session_state.sl_hit_buy_today[sym] = True
                     st.session_state.open_trades[sym] = None
                     ot = None
                 else:
@@ -489,7 +512,7 @@ with tab_live:
                     if direction == SIGNAL_BUY:
                         ot["sl"] = round(max(ot["sl"], entry - live_cap), 2)
                     else:
-                        ot["sl"] = round(max(ot["sl"], entry + live_cap), 2)
+                        ot["sl"] = round(min(ot["sl"], entry + live_cap), 2)
 
                     st.session_state.open_trades[sym] = ot
 
@@ -513,7 +536,7 @@ with tab_live:
                     sl     = max(sl_initial, sl_cap) if sl_initial else sl_cap
                 else:
                     sl_cap = round(entry_price + cap, 2)
-                    sl     = max(sl_initial, sl_cap) if sl_initial else sl_cap
+                    sl     = min(sl_initial, sl_cap) if sl_initial else sl_cap
 
                 ct = sig.get("candle_time")
                 if ct != st.session_state.last_alert[sym]:
@@ -1150,7 +1173,7 @@ with tab_live:
             fig.update_yaxes(title_text="RSI",        title_font_size=10, row=2, col=1)
             fig.update_yaxes(title_text="ADX / DI",   title_font_size=10, row=3, col=1)
 
-            st.plotly_chart(fig, use_container_width=True, config={
+            st.plotly_chart(fig, width="stretch", config={
                 "displayModeBar": True,
                 "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d"],
                 "scrollZoom": True,
@@ -1163,12 +1186,12 @@ with tab_live:
         if not os.path.isfile(config.SIGNAL_LOG):
             st.info("No signals logged yet today.")
             return
-        df = pd.read_csv(config.SIGNAL_LOG)
+        df = pd.read_csv(config.SIGNAL_LOG, on_bad_lines="skip")
         if df.empty:
             st.info("No signals logged yet today.")
         else:
             st.dataframe(df.sort_values("timestamp", ascending=False).head(50),
-                         use_container_width=True, hide_index=True)
+                         width="stretch", hide_index=True)
 
     syms = list(config.INSTRUMENTS.keys())
     c1, c2 = st.columns(2)

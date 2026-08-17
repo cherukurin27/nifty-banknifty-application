@@ -296,6 +296,33 @@ def weekly_trend_buy_ok(df: pd.DataFrame, symbol: str) -> pd.Series:
     return result
 
 
+def add_gap_pct(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Calculate gap percentage of today's open price versus yesterday's close price.
+    Populates gap_pct_today for all candles of each day.
+    """
+    df = df.copy()
+    dt_col = pd.to_datetime(df["datetime"])
+    if dt_col.dt.tz is not None:
+        dt_col = dt_col.dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
+    date_key = dt_col.dt.date
+
+    # Group by date to find the first index of each day
+    first_idx = date_key.drop_duplicates().index
+
+    df["gap_pct_today"] = 0.0
+
+    for idx in first_idx:
+        if idx == 0:
+            continue
+        prev_close = df.loc[idx - 1, "close"]
+        today_open = df.loc[idx, "open"]
+        gap = abs(today_open - prev_close) / prev_close * 100
+        df.loc[date_key == date_key.loc[idx], "gap_pct_today"] = gap
+
+    return df
+
+
 # ─── Master: add all indicators to a DataFrame ────────────────────────────────
 
 def add_indicators(df: pd.DataFrame, extended: bool = False) -> pd.DataFrame:
@@ -326,6 +353,7 @@ def add_indicators(df: pd.DataFrame, extended: bool = False) -> pd.DataFrame:
     df["atr"]      = atr(df, config.ATR_PERIOD)
     df["adx"]      = adx(df, config.ADX_PERIOD)
     df = first_15min_range(df)         # always computed — required for ORB filter
+    df = add_gap_pct(df)               # compute daily gap percentage for T19
 
     if extended:
         df = ema_triple(df)
