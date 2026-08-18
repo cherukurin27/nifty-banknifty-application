@@ -24,7 +24,7 @@ from engine.backtester import run_backtest, summary_stats
 
 # ─── Page config ─────────────────────────────────────────────────────────────
 st.set_page_config(
-    page_title="Nifty / BankNifty / Stocks Signals",
+    page_title="Nifty / BankNifty / Sensex Signals",
     page_icon="📈",
     layout="wide",
 )
@@ -435,6 +435,9 @@ with tab_live:
             if sym == "BANKNIFTY":
                 atr_cap_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0)
                 # fixed_cap (150) used as ceiling — applied in cap computation below
+            elif sym == "SENSEX":
+                atr_cap_mult = getattr(config, "ATR_SL_MULT_SENSEX", 2.0)
+                # fixed_cap (250) used as ceiling — same pattern as BankNifty
             elif sym in config.SL_CAP_PTS:
                 atr_cap_mult = None   # Nifty: fixed pts only
             else:
@@ -503,13 +506,18 @@ with tab_live:
                         else:
                             ot["sl"] = round(min(ot["sl"], st_val), 2)
 
-                    # 5. Apply hard SL cap — BankNifty: min(ATR×mult, 150); Nifty: fixed pts
+                    # 5. Apply hard SL cap — BankNifty/Sensex: min(ATR×mult, cap); Nifty: fixed pts
                     active_mult = atr_cap_mult
                     if sym == "BANKNIFTY":
                         if direction == SIGNAL_BUY:
                             active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_BUY", 2.0)
                         else:
                             active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_SELL", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+                    elif sym == "SENSEX":
+                        if direction == SIGNAL_BUY:
+                            active_mult = getattr(config, "ATR_SL_MULT_SENSEX_BUY", 2.0)
+                        else:
+                            active_mult = getattr(config, "ATR_SL_MULT_SENSEX", 2.0)
 
                     active_fixed_cap = fixed_cap
                     if sym == "NIFTY":
@@ -556,6 +564,11 @@ with tab_live:
                         active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_BUY", 2.0)
                     else:
                         active_mult = getattr(config, "ATR_SL_MULT_BANKNIFTY_SELL", getattr(config, "ATR_SL_MULT_BANKNIFTY", 2.0))
+                elif sym == "SENSEX":
+                    if direction == SIGNAL_BUY:
+                        active_mult = getattr(config, "ATR_SL_MULT_SENSEX_BUY", 2.0)
+                    else:
+                        active_mult = getattr(config, "ATR_SL_MULT_SENSEX", 2.0)
 
                 active_fixed_cap = fixed_cap
                 if sym == "NIFTY":
@@ -737,10 +750,12 @@ with tab_live:
             _df_i3 = _ai3(df.copy())
             _st3   = int(_df_i3["st_signal"].iloc[-2] or 0)
             st_sell_ok = (_st3 == -1)
+        from engine.signal_engine import _rsi_sell_low as _rsl
+        rsi_lo_sell = _rsl(sym)
         filters = [
             ("ST RED",          st_sell_ok),
-            (f"RSI {config.RSI_SELL_LOW}–{rsi_hi_sell:.0f}",
-             config.RSI_SELL_LOW <= rsi_v <= rsi_hi_sell if rsi_v else None),
+            (f"RSI {rsi_lo_sell:.0f}–{rsi_hi_sell:.0f}",
+             rsi_lo_sell <= rsi_v <= rsi_hi_sell if rsi_v else None),
             ("Price < EMA21",   entry < ema_s  if entry and ema_s  else None),
             ("Price < VWAP",    entry < vwap_v if entry and vwap_v else None),
             (f"ADX {config.ADX_THRESHOLD}–{adx_max}",
@@ -1232,13 +1247,11 @@ with tab_live:
                          width="stretch", hide_index=True)
 
     syms = list(config.INSTRUMENTS.keys())
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown(f"#### {config.INSTRUMENTS[syms[0]]['symbol']}")
-        _signal_card(syms[0], st.session_state.signals.get(syms[0], {}))
-    with c2:
-        st.markdown(f"#### {config.INSTRUMENTS[syms[1]]['symbol']}")
-        _signal_card(syms[1], st.session_state.signals.get(syms[1], {}))
+    cols = st.columns(len(syms))
+    for col, sym in zip(cols, syms):
+        with col:
+            st.markdown(f"#### {config.INSTRUMENTS[sym]['symbol']}")
+            _signal_card(sym, st.session_state.signals.get(sym, {}))
 
     # Index charts — one per instrument, inside expanders (same layout as Stock Charts)
     st.markdown("---")
